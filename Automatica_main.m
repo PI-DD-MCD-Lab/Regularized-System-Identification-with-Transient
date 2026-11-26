@@ -29,6 +29,7 @@ data_paths = {
     'D:\report\review\TSKernelDesign'
     '/home/xiaozhufang/Matlab/TSKernelDesign'
     '/home/fangxiaozhu/Matlab/TSKernelDesign'
+    '/home/fangxiaozhu/Matlab/TSKernelDesign/gradient'
 };
 
 valid_path = find(cellfun(@(x) exist(x, 'dir'), data_paths), 1);
@@ -151,7 +152,7 @@ for c_idx = 1:num_configs
             obj=nan;
             hp=nan;
         case 'pw'
-            [th, obj, hp] = rfir_eb_td_grad(kernel, [iddata(zeros(configs{2}-1,1),zeros(configs{2}-1,1)); z], 1:(n-1), configs);
+            [th, obj, hp] = rfir_eb_td(kernel, [iddata(zeros(configs{2}-1,1),zeros(configs{2}-1,1)); z], 1:(n-1), configs);
             th = [0; th]; % impulse response  g(0) to g(n-1), where g(0)=0
     end
     
