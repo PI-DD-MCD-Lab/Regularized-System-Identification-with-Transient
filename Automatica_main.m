@@ -8,7 +8,6 @@
 % More details can refer to a preprint paper submmited to TAC
 %   Xiaozhu Fang, Yu Xu, Tianshi Chen. Duality of Time and Frequency Domain
 %   Kernel-Based Regularized  System Identification
-%
 % @ Xiaozhu Fang 2025/11/17
 
 % More efficienct codes with matrix approxiamtion can refer to Xuyu's codes
@@ -17,6 +16,7 @@
 clear; clc; close all;  % Simplified clear commands
 echo off
 configs{3} = 5; % MultiStart runs per hyperparameter (5 gives 25 starts).
+cd(fileparts(mfilename('fullpath'))); % Use the estimators beside this script.
 
 % 
 % 
@@ -36,7 +36,7 @@ valid_path = find(cellfun(@(x) exist(x, 'dir'), data_paths), 1);
 if isempty(valid_path)
     error('No valid data path found');
 end
-cd(data_paths{valid_path});
+dataDir = data_paths{valid_path};
 
 %% Main processing
 databank = {'s1d1star','s1d2star','s2d1star','s2d2star'};
@@ -50,7 +50,7 @@ n = 125;
 
 for ibank = 1:numel(databank)
     textfile = databank{ibank};
-    load([textfile '.mat']);
+    load(fullfile(dataDir,[textfile '.mat']),'sys','dat');
     if textfile(4)=='1'
         N = 500;
     elseif textfile(4)=='2'
@@ -62,6 +62,7 @@ for ibank = 1:numel(databank)
       yFIT =  cell(num_iters,1); % fit of predicted output
       GINF =  cell(num_iters,1); % normalized Hinifty norm of $G-\hat{G}$
       OBJ = cell(num_iters,1); % cost function of hyperparameter estimation
+      RLS = cell(num_iters,1); % RLS{system}{algorithm}: normalized training cost
       HP = cell(num_iters,1); % hyperparameters
       algorithm = {
           {'DC', {"frf","off",configs{3}}, 'fd'}
@@ -69,7 +70,7 @@ for ibank = 1:numel(databank)
           {'DC', {"frf","off",configs{3}}, 'td'}
           {'DC', {"eir","off",configs{3}}, 'td'}
           {'DC', {"eir-no-t","off",configs{3}}, 'td'}
-          {'DC', {"eir",125,configs{3}}, 'td'}
+          %{'DC', {"eir",125,configs{3}}, 'td'}
           {'DC', {"cut",125,configs{3}}, 'td'}
           {'DC', {"cut",125}, 'pem'}
           };
@@ -84,7 +85,7 @@ for ibank = 1:numel(databank)
         % we: predicted frequency bins
         
         % Model estimation
-        [th, obj, hp, ypre, TFpre] = estimate_models(z, Y, U, we, n, upre, algorithm);
+        [th, obj, hp, ypre, TFpre, rls] = estimate_models(z, Y, U, we, n, upre, algorithm);
         
         %% Performance metrics
         [gfit, yfit, Ginf] = calculate_metrics(mt, th, ypre, TFpre, n, we, upre );
@@ -95,9 +96,10 @@ for ibank = 1:numel(databank)
         GINF{ii} = Ginf;
         OBJ{ii} = obj;
         HP{ii} = hp;
+        RLS{ii} = rls;
     end
     
-    save(fullfile(['Dataset_TAC2025_', textfile '.mat']),'yFIT','gFIT','GINF','OBJ','HP','algorithm');
+    save(fullfile(dataDir,['Dataset_TAC2025_', textfile '.mat']),'yFIT','gFIT','GINF','OBJ','HP','RLS','algorithm');
 end
 
 %% Helper functions
@@ -116,11 +118,11 @@ U = fft(z.u)/sqrt(N);  % here we normalize the U and Y to avoid the numerical is
 Y = fft(z.y)/sqrt(N);  
 end
 
-function [th_all, obj_all, hp_all, ypre_all, TFpre_all] = estimate_models(z, Y, U, we, n, upre, algorithm)
+function [th_all, obj_all, hp_all, ypre_all, TFpre_all, rls_all] = estimate_models(z, Y, U, we, n, upre, algorithm)
 
 
 num_configs = size(algorithm, 1);
-[th_all, obj_all, hp_all] = deal(cell(num_configs, 1));
+[th_all, obj_all, hp_all, rls_all] = deal(cell(num_configs, 1));
 [ypre_all, TFpre_all] = deal(zeros(50*n, num_configs));
 
         ratio_yu = std(z.y)/std(z.u);
@@ -141,18 +143,19 @@ for c_idx = 1:num_configs
     % Model estimation
     switch domain
         case 'fd'
-            [fh, obj, hp] = rfir_eb_fd(kernel, iddata(Y, U, 1), we, configs);
+            [fh, obj, hp, rls] = rfir_eb_fd(kernel, iddata(Y, U, 1), we, configs);
             th = ifft(fh, 'symmetric'); % impulse response g(0) to g(n-1)
         case 'td'
-            [th, obj, hp] = rfir_eb_td(kernel, z, 1:(n-1), configs);
+            [th, obj, hp, rls] = rfir_eb_td(kernel, z, 1:(n-1), configs);
             th = [0; th]; % impulse response  g(0) to g(n-1), where g(0)=0
         case 'pem'
             sysest=  tfest(z, n4sid(z,'best',  n4sidOptions('Focus','simulation'))) ;
             th = lsim(sysest, [1,zeros(1,n-1)]);
             obj=nan;
             hp=nan;
+            rls = struct('leastSquares',NaN,'rkhsPenalty',NaN,'total',NaN);
         case 'pw'
-            [th, obj, hp] = rfir_eb_td(kernel, [iddata(zeros(configs{2}-1,1),zeros(configs{2}-1,1)); z], 1:(n-1), configs);
+            [th, obj, hp, rls] = rfir_eb_td(kernel, [iddata(zeros(configs{2}-1,1),zeros(configs{2}-1,1)); z], 1:(n-1), configs);
             th = [0; th]; % impulse response  g(0) to g(n-1), where g(0)=0
     end
     
@@ -160,6 +163,7 @@ for c_idx = 1:num_configs
     th_all{c_idx} = th(1:n) * ratio_yu;
     obj_all{c_idx} = obj;
     hp_all{c_idx} = hp;
+    rls_all{c_idx} = rls;
     
     % Simulation
     mpre = idpoly(1, th' * ratio_yu);

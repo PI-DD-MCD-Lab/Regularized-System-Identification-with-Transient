@@ -1,4 +1,4 @@
-function  [th, obj, hp] = rfir_eb_td(kernel,data, pre_ind, configs)
+function  [th, obj, hp, rls] = rfir_eb_td(kernel,data, pre_ind, configs)
 % RFIR_EB_TD Estimates impulse response using empirical Bayes with a Gaussian process prior.
 % Inputs:
 %   kernel  - String specifying the kernel type (only 'DC' supported currently)
@@ -9,6 +9,8 @@ function  [th, obj, hp] = rfir_eb_td(kernel,data, pre_ind, configs)
 %   th      - Estimated impulse response coefficients
 %   obj     - Optimized objective value (negative log-likelihood)
 %   hp      - Optimized hyperparameters
+%   rls     - Training cost: leastSquares (residual sum of squares),
+%             rkhsPenalty (sigma2 times squared RKHS norm), and total.
 % @ Xiaozhu Fang 2025/11/17
 
 narginchk(4,4);
@@ -28,18 +30,11 @@ validateattributes(configs, {'cell'}, {});
 % main body
 [hpini, Phi, Yt, lb, ub] = initialize_parameters(data, pre_ind, kernel, configs);
 objFunc = @(x)objective_function(x, Phi, Yt, pre_ind, kernel, lb, ub, configs);
-[hp, ~, ~] = fminsearch(objFunc, hpini);
-% Evaluate best solution
-[obj1, ~, th1] = objective_function(hpini, Phi, Yt, pre_ind, kernel, lb, ub, configs);
-[obj2, ~, th2] = objective_function(hp, Phi, Yt, pre_ind, kernel, lb, ub, configs);
-
-if obj1 > obj2
-    th = th2;
-    obj = obj2;
-else
-    th = th1;
-    obj = obj1;
+[hp, obj] = fminsearch(objFunc, hpini);
+if objFunc(hpini) <= obj
+    hp = hpini;
 end
+[obj, ~, th, rls] = objective_function(hp, Phi, Yt, pre_ind, kernel, lb, ub, configs);
 
 function [hpini, Phi,Yt, lb, ub] = initialize_parameters(z, pre_ind, kernel, configs)
 % Inputs:
@@ -96,14 +91,14 @@ if numel(configs) < 3
 end
 if sum(strcmp(kernel, {'TC','DC'})) %      c_sign is useless for these kernels
     objFunc =@(x) objective_function(x, Phi, Yt, pre_ind, kernel, lb, ub, configs);
-    ms =  MultiStart('FunctionTolerance',1e-10,'UseParallel',false);
+    ms =  MultiStart('FunctionTolerance',1e-6,'UseParallel',false);
     ms.StartPointsToRun='bounds';
     ms.Display='off';
     problem = createOptimProblem('fmincon', 'x0', rand(size(lbga)), 'objective', objFunc, 'lb', lbga, 'ub', ubga);
     [hpini ,~,~] =  run(ms, problem, configs{3}*length(lbga));
 end
 
-function [obj, condNb, xest] =  objective_function(hyper, Phi, Yt, pre_ind, kernel, lb, ub, configs)
+function [obj, condNb, xest, rls] =  objective_function(hyper, Phi, Yt, pre_ind, kernel, lb, ub, configs)
 % NGLGLKLHD_SIMP Computes negative log-likelihood and impulse response
     % Inputs:
     %   hyper   - Hyperparameters [log(alpha), log(beta), log(c1), log(c2), log(sigma2)]
@@ -122,6 +117,9 @@ chol_flag = 1;
 cond_flag = 1;
 ini_flag = 1;
 N= length(Yt);
+if nargout > 3
+    rls = struct('leastSquares',NaN,'rkhsPenalty',NaN,'total',NaN);
+end
 
 ini_flag_di = sum(hyper<=ub) + sum(hyper>=lb);
 if ini_flag_di ~= 2*length(hyper)
@@ -194,12 +192,15 @@ end
 
 if ini_flag == 0
     obj = inf;
+    xest = zeros(length(pre_ind),1);
+    condNb = NaN;
     return;
 end
 if  cond_flag ~= 1 || chol_flag ~=1
     obj = 1/eps;
 else
-    M = c1 * Phi * Pi * Phi' + c2 * Ti + sigma2 * eye(N);
+    K = c1 * Phi * Pi * Phi' + c2 * Ti;
+    M = K + sigma2 * eye(N);
     try
         cholFactor = chol(M, 'lower');
     catch
@@ -219,6 +220,12 @@ end
 if nargout > 1
     xest = c1 * Pipre * Phi' * a;
     condNb = cond(M);
+end
+if nargout > 3
+    fitted = K * a;  % Training output, including the modeled transient.
+    rls.leastSquares = norm(Yt - fitted)^2;
+    rls.rkhsPenalty = sigma2 * real(a' * fitted);
+    rls.total = rls.leastSquares + rls.rkhsPenalty;
 end
 
 function C = circulant(vec,direction)

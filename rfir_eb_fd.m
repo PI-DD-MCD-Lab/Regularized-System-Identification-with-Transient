@@ -1,4 +1,4 @@
-function  [th, obj, hp] = rfir_eb_fd(kernel,data, pre_ind, configs)
+function  [th, obj, hp, rls] = rfir_eb_fd(kernel,data, pre_ind, configs)
 % RFIR_EB_FD Estimates impulse response in frequency domain using empirical Bayes
 % Inputs:
 %   kernel  - String specifying the kernel type (only 'DC' supported currently)
@@ -9,6 +9,8 @@ function  [th, obj, hp] = rfir_eb_fd(kernel,data, pre_ind, configs)
 %   th      - Estimated transfer function coefficients
 %   obj     - Optimized negative log-likelihood
 %   hp      - Optimized hyperparameters
+%   rls     - Training cost: leastSquares (residual sum of squares),
+%             rkhsPenalty (sigma2 times squared RKHS norm), and total.
 % @ Xiaozhu Fang 2025/11/17
 
 narginchk(4,4); % data, [nb nk], kernel
@@ -24,17 +26,11 @@ validateattributes(configs, {'cell'}, {});
 % main body
 [hpini, Ut, Yt,lb,ub] = initialize_parameters(data, pre_ind, kernel, configs);
 objFunc = @(x)objective_function(x, Ut, Yt, pre_ind, kernel, lb, ub, configs);
-[hp, ~, ~] = fminsearch(objFunc,hpini);
-[obj1, ~, th1] = objective_function(hpini, Ut, Yt, pre_ind, kernel, lb, ub, configs);
-[obj2, ~, th2] = objective_function(hp, Ut, Yt, pre_ind, kernel, lb, ub, configs);
-if obj1>obj2
-
-    th=th2;
-    obj=obj2;
-else
-    th=th1;
-    obj=obj1;
+[hp, obj] = fminsearch(objFunc,hpini);
+if objFunc(hpini) <= obj
+    hp = hpini;
 end
+[obj, ~, th, rls] = objective_function(hp, Ut, Yt, pre_ind, kernel, lb, ub, configs);
 
 function [hpini, Ut, Yt, lb, ub] = initialize_parameters(z,pre_ind,kernel,configs)
 % Inputs:
@@ -72,7 +68,7 @@ if sum(strcmp(kernel, {'DC' }))
      [hpini,~,~]  = run(ms, problem, configs{3}*length(lbga));
 end
 
-function [obj, condNb, xest] = objective_function(hyper, Ut, Yt, pre_ind, kernel, lb, ub, configs)
+function [obj, condNb, xest, rls] = objective_function(hyper, Ut, Yt, pre_ind, kernel, lb, ub, configs)
 % NGLGLKLHD_SIMP Computes negative log-likelihood and impulse response
     % Inputs:
     %   hyper   - Hyperparameters [log(alpha), log(beta), log(c1), log(c2), log(sigma2)]
@@ -91,6 +87,9 @@ chol_flag = 1;
 cond_flag = 1;
 ini_flag = 1;
 N= length(Yt);
+if nargout > 3
+    rls = struct('leastSquares',NaN,'rkhsPenalty',NaN,'total',NaN);
+end
 
 ini_flag_di = sum(hyper<=ub) + sum(hyper>=lb);
 if ini_flag_di ~= 2*length(hyper)
@@ -121,11 +120,14 @@ switch kernel
                 Ti = ifft(fft(Ti_temp,[],1),[],2);
         end
 
-        M = c1*PiY+ c2*Ti+ sigma2*eye(N) ;
+        K = c1*PiY + c2*Ti;
+        M = K + sigma2*eye(N);
 end
 
 if ini_flag == 0
     obj = inf;
+    xest = zeros(length(pre_ind),1);
+    condNb = NaN;
     return;
 end
 
@@ -158,6 +160,12 @@ if nargout >1
         xest= c1 * ifft(kdc_Gg( beta,alpha, pre_ind, vec) * (Phizero'),[],2) * sqrt(N) * a;
     end
     condNb = cond(M);
+end
+if nargout > 3
+    fitted = K * a;  % Training spectrum, including the modeled transient.
+    rls.leastSquares = norm(Yt - fitted)^2;
+    rls.rkhsPenalty = sigma2 * real(a' * fitted);
+    rls.total = rls.leastSquares + rls.rkhsPenalty;
 end
 
 function Pi= kdc(tau, taup , beta, alpha)
