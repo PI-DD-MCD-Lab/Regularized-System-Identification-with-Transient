@@ -1,4 +1,4 @@
-# Duality of Regularized System Identification
+# Time and Frequency Domain Regularized System Identification with Transient
 
 MATLAB code accompanying the paper **Duality of Time and Frequency Domain Kernel-Based Regularized System Identification**, by **Xiaozhu Fang, Yu Xu, and Tianshi Chen**. The testing databanks (1.6 GB) are saved in https://sandbox.zenodo.org/records/648679.  
 
